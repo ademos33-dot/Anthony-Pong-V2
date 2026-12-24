@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Anthony Pong</title>
+<meta name="claude:search" content="Anthony Pong is a 2.5D table tennis style Pong game with a tilted glowing table, particles, screen shake and sound. Play against the computer or with two players on one device.">
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+html,body{margin:0;height:100%;overflow:hidden;background:#140b2e}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#140b2ecc;color:#fff;font:16px system-ui,sans-serif;text-align:center;padding:20px}
+#menu[hidden]{display:none}
+h1{margin:0;font-size:clamp(44px,12vw,96px);font-style:italic;text-shadow:0 0 24px #ff3da5,4px 5px 0 #5b21b6}
+button{font:700 18px system-ui,sans-serif;padding:14px 28px;border:0;border-radius:14px;background:#3df5ff;color:#140b2e;box-shadow:0 6px 0 #1597a6;cursor:pointer;width:240px}
+button+button{background:#ff3da5;box-shadow:0 6px 0 #a31766}
+button:active{transform:translateY(5px);box-shadow:none}
+#menu{overflow:auto;justify-content:safe center}
+#levels{display:flex;gap:8px}#levels button{width:96px;padding:14px 0;background:#3df5ff;box-shadow:0 6px 0 #1597a6}
+#levels [data-level=medium]{background:#ffe66d;box-shadow:0 6px 0 #a8942a}#levels [data-level=hard]{background:#ff7a5c;box-shadow:0 6px 0 #a63a22}
+button.small{width:auto;font-size:14px;padding:9px 16px}#by{margin:0;font-weight:700;font-size:18px}
+#leave{position:fixed;left:12px;top:calc(12px + env(safe-area-inset-top,0px));width:auto;font-size:14px;padding:9px 14px;background:#fff;box-shadow:0 4px 0 #8b83a8}
+#menu:not([hidden]) ~ #leave{display:none}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Pong game"></canvas>
+<div id="menu">
+<h1 id="head">Anthony Pong</h1>
+<div id="sub">First to 7. Hit with the edge of your paddle to angle the ball.</div>
+<div id="levels"><button data-level="easy">Easy</button><button data-level="medium">Medium</button><button data-level="hard">Hard</button></div>
+<button id="two">Two players</button>
+<div><button id="music" class="small">Music: on</button> <button id="credits" class="small">Credits</button></div>
+<p id="by" hidden>Music and game by Anthony Demopoulos</p>
+<small>Move in any direction with mouse, finger or arrow keys. Player two uses W, A, S, D, or the top half of the screen. Esc pauses.</small>
+</div>
+<button id="leave">Main menu</button>
+<script>
+const cv = document.getElementById('c'), g = cv.getContext('2d'), menu = document.getElementById('menu');
+let W, H, dpr, running = false, solo = true, score, ball, rally = 0, best = 0, shake = 0, freeze = 0, flash = 0, wait = 0, audio;
+const pads = [{x:0,v:0,hit:0,color:'#3df5ff'},{x:0,v:0,hit:0,color:'#ff3da5'}];
+const keys = {}, bits = [], trail = [], rings = [];
+function size(){ dpr = Math.min(devicePixelRatio || 1, 2); W = cv.clientWidth; H = cv.clientHeight; cv.width = W*dpr; cv.height = H*dpr }
+addEventListener('resize', size); size();
+
+// world: x from -1 to 1, z from 0 (near) to 1 (far), h is height
+function P(x, z, h = 0){
+  const d = 1/(1 + z*.9), far = 1/1.9, half = Math.min(W*.46, H*.62);
+  return { x: W/2 + x*half*d, y: H*.23 + (H*.55)*(d-far)/(1-far) - h*half*d, s: half*d };
+}
+function tone(f, dur = .1, type = 'square', vol = .06, bend = .5){
+  if(!audio) return;
+  const o = audio.createOscillator(), a = audio.createGain(), t = audio.currentTime;
+  o.type = type; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f*bend, t+dur);
+  a.gain.setValueAtTime(vol, t); a.gain.exponentialRampToValueAtTime(.001, t+dur);
+  o.connect(a).connect(audio.destination); o.start(t); o.stop(t+dur);
+}
+function burst(x, z, color, n){
+  rings.push({x, z, color, t:0});
+  for(let i=0;i<n;i++) bits.push({x, z, h:.05, vx:(Math.random()-.5)*1.8, vz:(Math.random()-.5)*.9, vh:Math.random()*1.4, life:1, color});
+}
+function serve(dir){
+  ball = {x:0, z:.5, vx:(Math.random()-.5)*.7, vz:.85*dir}; rally = 0; wait = .9; trail.length = 0;
+}
+// speed: how fast the computer moves. miss: how far off its aim wanders.
+const LEVELS = { easy:{speed:.68, miss:.28}, medium:{speed:.85, miss:.23}, hard:{speed:1.35, miss:.11} };
+let level = LEVELS.medium, musicOn = true, beat = 0, player = null;
+// an original looping tune, made note by note in code
+function music(){
+  if(!musicOn || !audio || audio.state !== 'running') return;
+  const root = [220, 174.6, 261.6, 196][Math.floor(beat/8)%4], steps = [0,7,12,7,15,12,7,3];
+  const third = root === 220 ? 0 : 1, note = steps[beat%8] + (steps[beat%8]%12 === 3 ? third : 0);
+  tone(root*Math.pow(2, note/12)*2, .18, 'triangle', .09, 1);
+  if(beat%4 === 0) tone(root/2, .4, 'sine', .22, 1);
+  beat++;
+}
+// browsers only allow sound after a tap, click or key press, so start the music on the first one
+function wake(){ audio ||= new AudioContext(); audio.resume(); player ||= setInterval(music, 200) }
+for(const type of ['pointerdown','click','keydown']) addEventListener(type, wake);
+function start(isSolo){
+  solo = isSolo; score = [0,0]; running = true; menu.hidden = true; pads[0].x = pads[1].x = pads[0].d = pads[1].d = 0;
+  wake(); serve(-1);
+}
+document.querySelectorAll('[data-level]').forEach(b => b.onclick = () => { level = LEVELS[b.dataset.level]; start(true) });
+document.getElementById('music').onclick = e => { musicOn = !musicOn; e.target.textContent = 'Music: ' + (musicOn ? 'on' : 'off') };
+document.getElementById('credits').onclick = () => { const c = document.getElementById('by'); c.hidden = !c.hidden };
+document.getElementById('two').onclick = () => start(false);
+document.getElementById('leave').onclick = () => {
+  running = false; score = null; ball = null; swish = null; rally = 0; shake = flash = freeze = 0;
+  bits.length = rings.length = trail.length = 0; menu.hidden = false;
+  document.getElementById('head').textContent = 'Anthony Pong';
+  document.getElementById('sub').textContent = 'First to 7. Hit with the edge of your paddle to angle the ball.';
+};
+function point(who){
+  score[who]++; swoosh(ball.x, ball.z); shake = 26; flash = 1; freeze = .12;
+  burst(ball.x, ball.z, pads[who].color, 70); tone(who ? 160 : 520, .45, 'sawtooth', .09);
+  if(score[who] >= 7){
+    running = false; setTimeout(() => menu.hidden = !score, 1200);
+    document.getElementById('head').textContent = solo ? (who ? 'So close!' : 'You win!') : (who ? 'Pink wins!' : 'Blue wins!');
+    document.getElementById('sub').textContent = score[0] + ' to ' + score[1] + '. Longest rally: ' + best;
+  } else { serve(who ? -1 : 1); wait = 1.4 }
+}
+function aim(e){
+  if(!running) return;
+  const i = !solo && e.clientY < H/2 ? 1 : 0, p = P(0, i);
+  pads[i].x = Math.max(-.78, Math.min(.78, (e.clientX - W/2)/p.s));
+  const back = P(0,i).y, front = P(0, i ? .7 : .3).y;
+  pads[i].d = Math.max(0, Math.min(.3, (e.clientY - back)/(front - back)*.3));
+}
+cv.onpointerdown = cv.onpointermove = aim;
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if(e.code === 'Escape' && score && Math.max(...score) < 7){ running = !running; menu.hidden = running; document.getElementById('sub').textContent = 'Paused. Press Esc to carry on.' }
+});
+addEventListener('keyup', e => keys[e.code] = false);
+
+function update(dt){
+  const old = pads.map(p => p.x);
+  const oldD = pads.map(p => p.d || 0), prevZ = ball.z;
+  pads[0].x += ((keys.ArrowRight?1:0) - (keys.ArrowLeft?1:0))*2.6*dt;
+  pads[0].d = Math.max(0, Math.min(.3, (pads[0].d || 0) + ((keys.ArrowUp?1:0) - (keys.ArrowDown?1:0))*.9*dt));
+  pads[1].d = Math.max(0, Math.min(.3, (pads[1].d || 0) + (solo ? 0 : ((keys.KeyS?1:0) - (keys.KeyW?1:0))*.9*dt)));
+  if(solo){
+    const target = ball.vz > 0 ? ball.x + Math.sin(performance.now()/430)*level.miss : ball.x*.3;
+    pads[1].x += Math.max(-1, Math.min(1, (target - pads[1].x)*8))*dt*level.speed*(1 + Math.min(rally,12)*.02);
+  } else pads[1].x += ((keys.KeyD?1:0) - (keys.KeyA?1:0))*2.6*dt;
+  pads.forEach((p,i) => { p.x = Math.max(-.78, Math.min(.78, p.x)); p.v = (p.x - old[i])/dt; p.hit = Math.max(0, p.hit - dt*5) });
+  if(wait > 0){ wait -= dt; return }
+  ball.x += ball.vx*dt; ball.z += ball.vz*dt;
+  if(Math.abs(ball.x) > .96){
+    ball.x = Math.sign(ball.x)*.96; ball.vx *= -1; shake = Math.max(shake, 5);
+    burst(ball.x, ball.z, '#ffe66d', 10); tone(240, .07, 'triangle', .1);
+  }
+  const i = ball.vz < 0 ? 0 : 1, p = pads[i];
+  const side = i ? -1 : 1, plane = i ? .96 - p.d : .04 + p.d, oldPlane = i ? .96 - oldD[1] : .04 + oldD[0];
+  if((prevZ - oldPlane)*side >= 0 && (ball.z - plane)*side <= 0 && Math.abs((ball.x - p.x)/.25) <= 1){
+    const off = (ball.x - p.x)/.25;
+    {
+      rally++; best = Math.max(best, rally);
+      ball.z = plane;
+      ball.vz = -Math.sign(ball.vz)*Math.min(2.4, Math.abs(ball.vz) + .09 + Math.max(0, p.d - oldD[i])/dt*.15);
+      ball.vx = Math.max(-2.2, Math.min(2.2, off*1.25 + p.v*.2));
+      p.hit = 1; freeze = .045; shake = 8 + Math.min(rally, 14);
+      burst(ball.x, ball.z, p.color, 18 + rally*2);
+      tone(300*Math.pow(2, Math.min(rally,24)/12), .12);
+    }
+  } else if(i ? ball.z > 1.08 : ball.z < -.08) point(1 - i);
+  trail.push({x:ball.x, z:ball.z, h:height()}); if(trail.length > 18) trail.shift();
+}
+const height = () => .06 + Math.abs(Math.sin(ball.z*Math.PI*2))*.14;
+
+function quad(pts, fill){ g.beginPath(); pts.forEach((p,i) => i ? g.lineTo(p.x,p.y) : g.moveTo(p.x,p.y)); g.closePath(); g.fillStyle = fill; g.fill() }
+function line(a, b, color, w){ g.strokeStyle = color; g.lineWidth = w; g.shadowColor = color; g.shadowBlur = 16; g.beginPath(); g.moveTo(a.x,a.y); g.lineTo(b.x,b.y); g.stroke(); g.shadowBlur = 0 }
+function paddle(p, z){
+  const t = .09 - p.hit*.035, w = .25 + p.hit*.035, push = p.hit*.03*(z > .5 ? 1 : -1);
+  const a = P(p.x-w, z+push), b = P(p.x+w, z+push), c = P(p.x+w, z+push, t), d = P(p.x-w, z+push, t);
+  g.shadowColor = p.color; g.shadowBlur = 25 + p.hit*30;
+  quad([a,b,c,d], p.hit > .6 ? '#fff' : p.color); g.shadowBlur = 0;
+  quad([d,c,P(p.x+w, z+push+.035, t),P(p.x-w, z+push+.035, t)], '#ffffffaa');
+}
+let swish = null;
+function swoosh(x, z){
+  swish = {x, end: z > .5 ? 1 : 0, t:0};
+  if(!audio) return;
+  const n = audio.sampleRate*.6, buf = audio.createBuffer(1, n, audio.sampleRate), d = buf.getChannelData(0);
+  for(let i=0;i<n;i++) d[i] = (Math.random()*2-1)*Math.sin(Math.PI*i/n);
+  const s = audio.createBufferSource(), f = audio.createBiquadFilter(), a = audio.createGain(), t = audio.currentTime;
+  s.buffer = buf; f.type = 'bandpass'; f.frequency.setValueAtTime(3500, t); f.frequency.exponentialRampToValueAtTime(500, t+.6); a.gain.value = .35;
+  s.connect(f).connect(a).connect(audio.destination); s.start();
+}
+// 3D soccer goal at each end. u runs across, v from the goalposts (0) to the back of the net (1), h is height.
+const DEPTH = .13;
+function knot(end, u, v, h){
+  const dir = end ? 1 : -1; let push = 0;
+  if(swish && swish.end === end && swish.t > .12){
+    const t = swish.t - .12, fade = Math.max(0, 1 - t/1.4);
+    push = v*Math.exp(-((u-swish.x)**2)/.09)*.16*fade*Math.cos(t*14);
+  }
+  return P(u + push*(u-swish?.x || 0)*.5, end + dir*(v*DEPTH + push), h*(1 - v*.3));
+}
+function mesh(point, cols, rows){
+  for(let c=0;c<=cols;c++){ g.beginPath(); for(let r=0;r<=rows;r++){ const p = point(c/cols, r/rows); g.lineTo(p.x, p.y) } g.stroke() }
+  for(let r=0;r<=rows;r++){ g.beginPath(); for(let c=0;c<=cols;c++){ const p = point(c/cols, r/rows); g.lineTo(p.x, p.y) } g.stroke() }
+}
+function goal(end){
+  const tall = end ? .3 : .17, lit = swish && swish.end === end ? Math.max(0, 1 - swish.t) : 0;
+  g.lineWidth = 1 + lit*1.5; g.strokeStyle = `rgba(235,240,255,${.32 + lit*.6})`;
+  mesh((a,b) => knot(end, a*2-1, 1, b*tall), 28, 7);          // back
+  mesh((a,b) => knot(end, a*2-1, b, tall), 28, 4);            // roof
+  for(const side of [-1,1]) mesh((a,b) => knot(end, side, a, b*tall), 4, 6);
+  const post = [knot(end,-1,0,0), knot(end,-1,0,tall), knot(end,1,0,tall), knot(end,1,0,0)];
+  g.strokeStyle = '#fff'; g.lineWidth = end ? 4 : 6; g.shadowColor = pads[end].color; g.shadowBlur = 12 + lit*30;
+  g.beginPath(); post.forEach(p => g.lineTo(p.x, p.y)); g.stroke(); g.shadowBlur = 0;
+}
+// the scoring ball flies into the back of the net, then drops
+function scored(){
+  if(!swish || swish.t > 1) return;
+  const dir = swish.end ? 1 : -1, t = swish.t;
+  const p = P(swish.x, swish.end + dir*Math.min(DEPTH, .04 + t*.8), Math.max(.03, .1 - Math.max(0, t-.2)*.3));
+  g.fillStyle = '#ffcf33'; g.globalAlpha = Math.min(1, (1-t)*3); g.beginPath(); g.arc(p.x, p.y, p.s*.075, 0, 7); g.fill(); g.globalAlpha = 1;
+}
+function draw(){
+  g.setTransform(dpr,0,0,dpr,0,0); g.fillStyle = '#140b2e'; g.fillRect(0,0,W,H);
+  g.translate((Math.random()-.5)*shake, (Math.random()-.5)*shake);
+  quad([P(-1,0,-.09), P(1,0,-.09), P(1,0), P(-1,0)], '#2a1260');
+  quad([P(-1,0), P(1,0), P(1,1), P(-1,1)], '#22104f');
+  for(let k=1;k<8;k++){ line(P(-1,k/8), P(1,k/8), '#4c2a9a55', 1); line(P(k/4-1,0), P(k/4-1,1), '#4c2a9a55', 1) }
+  line(P(-1,0), P(-1,1), '#a78bfa', 4); line(P(1,0), P(1,1), '#a78bfa', 4); line(P(-1,.5), P(1,.5), '#ffffff88', 2);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  if(score){
+    g.fillStyle = '#ffffff30'; g.font = `900 ${P(0,0).s*.34}px system-ui`;
+    for(const [n,z] of [[score[0],.27],[score[1],.73]]){ const p = P(0,z); g.fillText(n, p.x, p.y) }
+  }
+  for(const r of rings){ const p = P(r.x, r.z); g.globalAlpha = 1-r.t; g.strokeStyle = r.color; g.lineWidth = 4; g.beginPath(); g.ellipse(p.x, p.y, r.t*p.s*.4, r.t*p.s*.16, 0, 0, 7); g.stroke() }
+  g.globalAlpha = 1; if(swish?.end === 1) scored(); goal(1); paddle(pads[1], 1 - (pads[1].d || 0));
+  if(ball){
+    trail.forEach((t,i) => { const p = P(t.x,t.z,t.h); g.globalAlpha = i/40; g.fillStyle = rally > 7 ? '#ff9d3d' : '#ffe66d'; g.beginPath(); g.arc(p.x, p.y, p.s*.07*i/18, 0, 7); g.fill() });
+    g.globalAlpha = 1;
+    const sh = P(ball.x, ball.z), p = P(ball.x, ball.z, height()), r = p.s*.075;
+    g.fillStyle = '#0008'; g.beginPath(); g.ellipse(sh.x, sh.y, r, r*.4, 0, 0, 7); g.fill();
+    const shade = g.createRadialGradient(p.x-r*.35, p.y-r*.4, r*.1, p.x, p.y, r);
+    shade.addColorStop(0,'#fff'); shade.addColorStop(1, rally > 7 ? '#ff6a1f' : '#ffcf33');
+    g.shadowColor = '#ffcf33'; g.shadowBlur = 20 + rally*2; g.fillStyle = shade; g.beginPath(); g.arc(p.x, p.y, r, 0, 7); g.fill(); g.shadowBlur = 0;
+  }
+  paddle(pads[0], pads[0].d || 0);
+  if(swish?.end === 0) scored(); goal(0);
+  for(const b of bits){ const p = P(b.x, b.z, b.h); g.globalAlpha = Math.max(0,b.life); g.fillStyle = b.color; const s = p.s*.018*b.life; g.fillRect(p.x-s/2, p.y-s/2, s, s) }
+  g.globalAlpha = 1;
+  if(rally > 2){ g.fillStyle = rally > 7 ? '#ff9d3d' : '#fff'; g.font = `italic 900 ${24 + Math.min(rally,16) + pads[0].hit*8}px system-ui`; g.fillText(rally + ' hit rally!', W/2, H*.09) }
+  if(flash > 0){ g.fillStyle = `rgba(255,255,255,${flash*.35})`; g.fillRect(-30,-30,W+60,H+60) }
+}
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(.033, (now-last)/1000) || .016; last = now;
+  if(freeze > 0) freeze -= dt; else if(running) update(dt);
+  shake *= Math.pow(.002, dt); flash = Math.max(0, flash - dt*4);
+  if(swish && (swish.t += dt) > 1.5) swish = null;
+  for(let i=bits.length-1;i>=0;i--){ const b = bits[i]; b.x += b.vx*dt; b.z += b.vz*dt; b.h += b.vh*dt; b.vh -= 3.5*dt; if(b.h < 0){ b.h = 0; b.vh *= -.5 } b.life -= dt*1.4; if(b.life <= 0) bits.splice(i,1) }
+  for(let i=rings.length-1;i>=0;i--){ rings[i].t += dt*2.5; if(rings[i].t >= 1) rings.splice(i,1) }
+  draw(); requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
